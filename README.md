@@ -75,6 +75,27 @@ one run, and they could cancel each other.
 [`templates/`](templates) has files to copy: callers for Python, Node and hygiene-only
 repos, a Dependabot config, a pull request template and a pre-commit config.
 
+## Run the checks before a push
+
+A failed run in Actions costs minutes and a second push. The
+[pre-commit template](templates/.pre-commit-config.yaml) runs the same checks locally.
+
+```sh
+cp templates/.pre-commit-config.yaml <your repo>/   # then delete the parts you do not need
+uvx pre-commit install                              # once per clone, installs both hooks
+```
+
+- **On commit:** lint, format, actionlint, a secret scan of the staged change, and the
+  working-files rule from `hygiene.yml`.
+- **On push:** the lock check, lint, typecheck and full tests, and a secret scan of
+  every commit in the push. A failure stops the push.
+
+Limits:
+
+- Git does not install hooks on clone. CI stays the check that a merge depends on.
+- The push hook tests the working tree. Uncommitted changes can change the result.
+- The hygiene checks for relative links and transcript content run only in CI.
+
 ## Versions
 
 - `v1` is a moving tag. It moves only for compatible fixes: bug fixes, action updates,
