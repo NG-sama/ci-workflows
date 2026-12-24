@@ -1,0 +1,70 @@
+name: selftest
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Runs tests/, which holds the cases that each check must reject.
+  # The root project locks ruff, so this also covers the "uv run ruff" path.
+  check-logic:
+    uses: ./.github/workflows/python-ci.yml
+
+  # This fixture has no ruff dependency, so it covers the "uvx ruff" path.
+  python:
+    uses: ./.github/workflows/python-ci.yml
+    with:
+      working-directory: fixtures/python
+      python-version: "3.13"
+
+  node:
+    uses: ./.github/workflows/node-ci.yml
+    with:
+      working-directory: fixtures/node
+
+  notebooks:
+    uses: ./.github/workflows/notebook-check.yml
+    with:
+      working-directory: fixtures/notebooks
+
+  compose:
+    uses: ./.github/workflows/compose-check.yml
+    with:
+      working-directory: fixtures/compose
+      env-file: .env.example
+
+  hygiene:
+    uses: ./.github/workflows/hygiene.yml
+
+  actionlint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install actionlint
+        env:
+          ACTIONLINT_VERSION: "1.7.12"
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          mkdir -p "$RUNNER_TEMP/actionlint"
+          cd "$RUNNER_TEMP/actionlint"
+          curl -fsSL --retry 3 -o actionlint.tar.gz \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  actionlint.tar.gz" | sha256sum --check --strict
+          tar -xzf actionlint.tar.gz actionlint
+
+      - name: Lint workflows and caller templates
+        run: |
+          "$RUNNER_TEMP/actionlint/actionlint" -color \
+            .github/workflows/*.yml templates/python.yml templates/node.yml templates/hygiene.yml

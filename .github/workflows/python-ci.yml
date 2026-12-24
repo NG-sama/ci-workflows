@@ -1,0 +1,68 @@
+name: python-ci
+
+on:
+  workflow_call:
+    inputs:
+      python-version:
+        description: Python version that uv installs and uses.
+        type: string
+        default: "3.12"
+      working-directory:
+        description: Folder that holds pyproject.toml and uv.lock.
+        type: string
+        default: "."
+      run-tests:
+        description: Run pytest.
+        type: boolean
+        default: true
+      ruff-version:
+        description: Ruff version for projects that do not install ruff themselves.
+        type: string
+        default: "0.17.8"
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ inputs.python-version }}
+          working-directory: ${{ inputs.working-directory }}
+          enable-cache: true
+          ignore-nothing-to-cache: true
+
+      - name: Install locked dependencies
+        run: uv sync --locked
+
+      - name: Ruff
+        id: ruff
+        env:
+          RUFF_VERSION: ${{ inputs.ruff-version }}
+        run: |
+          # Prefer the version the project locked, so CI agrees with a local run.
+          if uv run --no-sync python -c 'import importlib.metadata as m; m.version("ruff")' 2>/dev/null; then
+            ruff=(uv run --no-sync ruff)
+          else
+            ruff=(uvx "ruff@${RUFF_VERSION}")
+          fi
+          "${ruff[@]}" --version
+          status=0
+          "${ruff[@]}" check . || status=1
+          "${ruff[@]}" format --check . || status=1
+          exit "$status"
+
+      - name: Pytest
+        if: ${{ !cancelled() && inputs.run-tests && steps.ruff.outcome != 'skipped' }}
+        run: uv run --no-sync pytest

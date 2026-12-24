@@ -1,0 +1,120 @@
+name: hygiene
+
+on:
+  workflow_call:
+    inputs:
+      allow:
+        description: >-
+          Path prefixes that the working-file check skips, one per line. Use it when a
+          repo ships such a path on purpose. It does not affect the secret scan.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  secrets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # A pull request scan needs the commits between base and head.
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+
+      - name: Install gitleaks
+        id: install
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          cd "$RUNNER_TEMP/gitleaks"
+          curl -fsSL --retry 3 -o gitleaks.tar.gz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  gitleaks.tar.gz" | sha256sum --check --strict
+          tar -xzf gitleaks.tar.gz gitleaks
+
+      - name: Scan for secrets
+        id: scan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gitleaks="$RUNNER_TEMP/gitleaks/gitleaks"
+          if [[ -n "$BASE_SHA" ]]; then
+            # Scan each commit, so a secret that a later commit removes is still found.
+            git cat-file -e "${BASE_SHA}^{commit}"
+            git cat-file -e "${HEAD_SHA}^{commit}"
+            "$gitleaks" git . --log-opts="${BASE_SHA}..${HEAD_SHA}" --no-banner --redact --verbose
+          else
+            "$gitleaks" dir . --no-banner --redact --verbose
+          fi
+
+  working-files:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check for committed working files
+        id: check
+        env:
+          ALLOW: ${{ inputs.allow }}
+        run: |
+          # -I keeps Python from importing modules out of the caller's checkout.
+          python3 -I - <<'PY'
+          import os
+          import subprocess
+          import sys
+
+          FOLDERS = {".claude", ".entire", ".lavish", "scratch", "tmp", "transcripts"}
+
+
+          def is_working_file(path):
+              *folders, name = path.split("/")
+              return (
+                  not FOLDERS.isdisjoint(folders)
+                  or name == "BUILDREP.md"
+                  or name.endswith(".jsonl")
+                  or (name.startswith(".env") and name != ".env.example")
+              )
+
+
+          allowed = []
+          for line in os.environ.get("ALLOW", "").splitlines():
+              entry = line.strip()
+              if not entry:
+                  continue
+              prefix = entry.removeprefix("./").rstrip("/")
+              if prefix in ("", ".") or prefix.startswith("/") or ".." in prefix.split("/"):
+                  print(f"::error::allow entry {entry!r} must be a path inside the repo")
+                  sys.exit(1)
+              allowed.append(prefix)
+
+          listing = subprocess.run(
+              ["git", "ls-files", "-z"], check=True, capture_output=True
+          ).stdout.decode("utf-8", "surrogateescape")
+          paths = [path for path in listing.split("\0") if path]
+          # Match whole path segments: "docs/tmp" does not allow "docs/tmpfiles".
+          found = [
+              path
+              for path in paths
+              if is_working_file(path)
+              and not any(path == entry or path.startswith(entry + "/") for entry in allowed)
+          ]
+          for path in found:
+              print(f"FAIL {ascii(path)}")
+          print(f"{len(paths)} tracked file(s) checked, {len(found)} working file(s) found")
+          if found:
+              print("::error::Working files are committed. Remove them, or list the path in allow.")
+          sys.exit(bool(found))
+          PY

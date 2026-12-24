@@ -1,0 +1,15 @@
+[project]
+name = "python-fixture"
+version = "0.0.0"
+description = "Fixture for python-ci.yml. It leaves ruff out on purpose."
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest>=9"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
