@@ -6,7 +6,7 @@ import shutil
 import string
 
 import pytest
-from conftest import ROOT, load
+from conftest import ROOT
 
 DIGEST = "sha256:" + "0123456789abcdef" * 4
 
@@ -60,13 +60,27 @@ def test_caller_module_cannot_shadow_stdlib(repo):
 # compose-check
 
 
+@pytest.fixture(scope="module")
+def docker_config(tmp_path_factory):
+    return tmp_path_factory.mktemp("docker")
+
+
+@pytest.fixture
+def compose_check(repo, docker_config, monkeypatch):
+    # A separate config folder keeps the pinned Compose out of the developer's own setup.
+    monkeypatch.setenv("DOCKER_CONFIG", str(docker_config))
+    if not (docker_config / "cli-plugins" / "docker-compose").exists():
+        repo.install("compose-check.yml")
+    return lambda **env: repo.run("compose-check.yml", "check", **env)
+
+
 @pytest.mark.parametrize(
     "image",
     ["postgres:17", "localhost:5000/team/app:1.2", f"redis@{DIGEST}", f"redis:latest@{DIGEST}"],
 )
-def test_pinned_image_passes(repo, image):
+def test_pinned_image_passes(repo, compose_check, image):
     repo.write("compose.yaml", compose(image))
-    result = repo.run("compose-check.yml", "check")
+    result = compose_check()
     assert result.returncode == 0, result.stdout + result.stderr
 
 
@@ -80,44 +94,51 @@ def test_pinned_image_passes(repo, image):
         ("postgres:${UNSET_TAG}", "has no tag"),
     ],
 )
-def test_floating_image_fails(repo, image, reason):
+def test_floating_image_fails(repo, compose_check, image, reason):
     repo.write("docker-compose.yml", compose(image))
-    result = repo.run("compose-check.yml", "check")
+    result = compose_check()
     assert result.returncode == 1
     assert reason in result.stdout
 
 
-def test_local_build_is_exempt(repo):
+def test_local_build_is_exempt(repo, compose_check):
     service = {"build": ".", "image": "app:latest"}
     repo.write("compose.yaml", json.dumps({"services": {"app": service}}))
-    assert repo.run("compose-check.yml", "check").returncode == 0
+    assert compose_check().returncode == 0
 
 
-def test_service_behind_a_profile_is_checked(repo):
+def test_service_behind_a_profile_is_checked(repo, compose_check):
     service = {"image": "postgres", "profiles": ["debug"]}
     repo.write("compose.yaml", json.dumps({"services": {"db": service}}))
-    assert repo.run("compose-check.yml", "check").returncode == 1
+    assert compose_check().returncode == 1
 
 
-def test_invalid_compose_file_fails(repo):
+def test_env_file_that_is_not_committed_is_accepted(repo, compose_check):
+    service = {"image": "postgres:17", "env_file": ".env"}
+    repo.write("compose.yaml", json.dumps({"services": {"db": service}}))
+    result = compose_check()
+    assert result.returncode == 0, result.stdout
+
+
+def test_invalid_compose_file_fails(repo, compose_check):
     repo.write("compose.yaml", json.dumps({"services": {"web": {"imagee": "x:1"}}}))
-    result = repo.run("compose-check.yml", "check")
+    result = compose_check()
     assert result.returncode == 1
     assert "docker compose config failed" in result.stdout
 
 
-def test_no_compose_file_fails(repo):
-    result = repo.run("compose-check.yml", "check")
+def test_no_compose_file_fails(compose_check):
+    result = compose_check()
     assert result.returncode == 1
     assert "No compose files found" in result.stdout
 
 
-def test_files_input_merges_and_limits(repo):
+def test_files_input_merges_and_limits(repo, compose_check):
     repo.write("compose.yaml", json.dumps({"services": {"web": {"image": "web:1"}}}))
     repo.write("compose.prod.yaml", json.dumps({"services": {"web": {"restart": "always"}}}))
     # On its own, compose.prod.yaml has neither an image nor a build.
-    assert repo.run("compose-check.yml", "check").returncode == 1
-    merged = repo.run("compose-check.yml", "check", FILES="compose.yaml:compose.prod.yaml\n")
+    assert compose_check().returncode == 1
+    merged = compose_check(FILES="compose.yaml:compose.prod.yaml\n")
     assert merged.returncode == 0, merged.stdout
 
 
@@ -179,10 +200,7 @@ def runner_temp(tmp_path_factory):
 @pytest.fixture
 def scan(repo, runner_temp):
     if not (runner_temp / "gitleaks" / "gitleaks").exists():
-        steps = load("hygiene.yml")["jobs"]["secrets"]["steps"]
-        env = next(s["env"] for s in steps if s.get("id") == "install")
-        installed = repo.run("hygiene.yml", "install", RUNNER_TEMP=str(runner_temp), **env)
-        assert installed.returncode == 0, installed.stderr
+        repo.install("hygiene.yml", RUNNER_TEMP=str(runner_temp))
 
     def run(base="", head=""):
         return repo.run(

@@ -102,7 +102,7 @@ risk. They do not remove it.
 
 - Third-party actions are pinned to a full commit SHA, with the version in a comment.
   Dependabot proposes updates.
-- gitleaks and actionlint are downloaded as release binaries and checked against a
+- gitleaks, Docker Compose and actionlint are downloaded as release binaries and checked against a
   SHA-256 in the workflow. Dependabot does not see these. Update them by hand.
 - The token has `contents: read`, and checkout does not keep it on disk.
 - Inputs reach scripts through environment variables, never through `${{ }}` in a
@@ -127,7 +127,7 @@ committed here. actionlint checks the workflows and the caller templates.
 
 ```sh
 uv sync --locked
-uv run pytest   # needs git, jq and docker compose; downloads gitleaks (Linux x64)
+uv run pytest   # needs git, jq and docker on Linux x64; downloads gitleaks and Compose
 ```
 
 ## License

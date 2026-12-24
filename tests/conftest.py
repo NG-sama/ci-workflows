@@ -38,6 +38,13 @@ class Repo:
         self.git("commit", "-q", "--allow-empty", "-m", message)
         return self.git("rev-parse", "HEAD")
 
+    def install(self, workflow, **env):
+        """Run the workflow's own install step, with the version and checksum it pins."""
+        steps = [s for job in load(workflow)["jobs"].values() for s in job["steps"]]
+        pins = next(s["env"] for s in steps if s.get("id") == "install")
+        result = self.run(workflow, "install", **pins, **env)
+        assert result.returncode == 0, result.stdout + result.stderr
+
     def run(self, workflow, step_id, **env):
         """Run one workflow step the way Actions runs `shell: bash`."""
         steps = [s for job in load(workflow)["jobs"].values() for s in job["steps"]]
