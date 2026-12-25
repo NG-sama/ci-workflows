@@ -1,0 +1,74 @@
+name: notebook-check
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Folder to search for committed notebooks.
+        type: string
+        default: "."
+
+permissions:
+  contents: read
+
+jobs:
+  notebooks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check that notebooks are stripped
+        id: check
+        run: |
+          # -I keeps Python from importing modules out of the caller's checkout.
+          python3 -I - <<'PY'
+          import json
+          import subprocess
+          import sys
+
+
+          def problems(path):
+              try:
+                  with open(path, encoding="utf-8") as handle:
+                      notebook = json.load(handle)
+                  # nbformat 3 keeps cells inside worksheets.
+                  groups = [notebook, *notebook.get("worksheets", [])]
+                  cells = [cell for group in groups for cell in group.get("cells", [])]
+                  outputs = sum(bool(cell.get("outputs")) for cell in cells)
+                  counts = sum(
+                      cell.get("execution_count") is not None
+                      or cell.get("prompt_number") is not None
+                      for cell in cells
+                  )
+              except (OSError, ValueError, AttributeError, TypeError) as error:
+                  return [f"not a readable notebook ({type(error).__name__})"]
+              found = []
+              if outputs:
+                  found.append(f"{outputs} cell(s) with outputs")
+              if counts:
+                  found.append(f"{counts} cell(s) with an execution count")
+              return found
+
+
+          listing = subprocess.run(
+              ["git", "ls-files", "-z", "--", "*.ipynb"], check=True, capture_output=True
+          ).stdout.decode("utf-8", "surrogateescape")
+          paths = [path for path in listing.split("\0") if path]
+          failed = 0
+          for path in paths:
+              found = problems(path)
+              if found:
+                  failed += 1
+                  print(f"FAIL {ascii(path)}: {', '.join(found)}")
+          print(f"{len(paths)} notebook(s) checked, {failed} failed")
+          if failed:
+              print("::error::Committed notebooks carry outputs. Strip them: uvx nbstripout <file>")
+          sys.exit(bool(failed))
+          PY

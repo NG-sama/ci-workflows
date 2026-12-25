@@ -1,0 +1,16 @@
+{
+  "name": "node-fixture",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Fixture for node-ci.yml. It has no lint script on purpose.",
+  "type": "module",
+  "packageManager": "pnpm@12.21.0",
+  "scripts": {
+    "typecheck": "tsc",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  }
+}

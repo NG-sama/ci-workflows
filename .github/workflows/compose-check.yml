@@ -1,0 +1,134 @@
+name: compose-check
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Folder to search for compose files. Paths in the other inputs are relative to it.
+        type: string
+        default: "."
+      files:
+        description: >-
+          Compose projects to check, one per line. Join files that are used together
+          with a colon (compose.yaml:compose.prod.yaml). Empty means every committed
+          compose*.yml and docker-compose*.yml (or .yaml).
+        type: string
+        default: ""
+      env-file:
+        description: Committed file with placeholder values for interpolation, such as .env.example.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  compose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The runner's Compose fails on env_file entries that are not committed, even with
+      # --no-env-resolution. A pinned version also gives every caller the same result.
+      - name: Install Docker Compose
+        id: install
+        env:
+          COMPOSE_VERSION: "5.8.1"
+          COMPOSE_SHA256: cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359
+        run: |
+          plugins="${DOCKER_CONFIG:-$HOME/.docker}/cli-plugins"
+          mkdir -p "$plugins"
+          curl -fsSL --retry 3 -o "$plugins/docker-compose" \
+            "https://github.com/docker/compose/releases/download/v${COMPOSE_VERSION}/docker-compose-linux-x86_64"
+          echo "${COMPOSE_SHA256}  $plugins/docker-compose" | sha256sum --check --strict
+          chmod +x "$plugins/docker-compose"
+          docker compose version
+
+      - name: Validate compose files and image pins
+        id: check
+        env:
+          FILES: ${{ inputs.files }}
+          ENV_FILE: ${{ inputs.env-file }}
+        run: |
+          # -I keeps Python from importing modules out of the caller's checkout.
+          python3 -I - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          NAME = re.compile(r"(?:docker-)?compose[^/]*\.ya?ml")
+
+
+          def discover():
+              listing = subprocess.run(
+                  ["git", "ls-files", "-z"], check=True, capture_output=True, text=True
+              ).stdout
+              files = [f for f in listing.split("\0") if NAME.fullmatch(f.rsplit("/", 1)[-1])]
+              projects = []
+              for path in files:
+                  # An override file is only valid on top of its base file.
+                  base = re.sub(r"\.override(\.ya?ml)$", r"\1", path)
+                  projects.append([base, path] if base != path and base in files else [path])
+              return projects
+
+
+          def image_problem(image):
+              if "@" in image:
+                  if re.search(r"@sha256:[0-9a-f]{64}$", image):
+                      return None
+                  return "has a malformed digest"
+              # A colon before the last slash is a registry port, not a tag.
+              tag = image.rsplit("/", 1)[-1].partition(":")[2]
+              if not tag:
+                  return "has no tag"
+              return "uses :latest" if tag == "latest" else None
+
+
+          def check(project):
+              command = ["docker", "compose", "--project-name", "compose-check", "--profile", "*"]
+              if os.environ.get("ENV_FILE"):
+                  command += ["--env-file", os.environ["ENV_FILE"]]
+              for path in project:
+                  command += ["-f", path]
+              # env_file entries usually point at files that are not committed.
+              command += ["config", "--no-env-resolution", "--format", "json"]
+              result = subprocess.run(command, capture_output=True, text=True)
+              if result.returncode:
+                  return ["docker compose config failed: " + result.stderr.strip()]
+              services = json.loads(result.stdout).get("services") or {}
+              found = []
+              for name, service in services.items():
+                  if service.get("build"):
+                      continue
+                  problem = image_problem(service.get("image", ""))
+                  if problem:
+                      found.append(f"service {name}: image {service.get('image')!r} {problem}")
+              return found
+
+
+          lines = [line.strip() for line in os.environ.get("FILES", "").splitlines()]
+          projects = [line.split(":") for line in lines if line] or discover()
+          if not projects:
+              print("::error::No compose files found. Check working-directory and files.")
+              sys.exit(1)
+          failed = 0
+          for project in projects:
+              found = check(project)
+              failed += bool(found)
+              print("FAIL" if found else "ok  ", ascii(" + ".join(project)))
+              for problem in found:
+                  print("     " + problem.replace("\n", "\n     "))
+          print(f"{len(projects)} compose project(s) checked, {failed} failed")
+          if failed:
+              print("::error::Compose check failed. See the list in the log.")
+          sys.exit(bool(failed))
+          PY

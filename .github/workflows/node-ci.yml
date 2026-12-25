@@ -1,0 +1,64 @@
+name: node-ci
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        description: Node.js version.
+        type: string
+        default: "24"
+      working-directory:
+        description: Folder that holds package.json and pnpm-lock.yaml.
+        type: string
+        default: "."
+
+permissions:
+  contents: read
+
+jobs:
+  node:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # No version input here: the action reads packageManager and fails without it.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: ${{ inputs.working-directory }}/package.json
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: pnpm
+          cache-dependency-path: ${{ inputs.working-directory }}/pnpm-lock.yaml
+
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Find package scripts
+        id: scripts
+        run: |
+          for name in typecheck lint test; do
+            found="$(jq --arg name "$name" '.scripts // {} | has($name)' package.json)"
+            echo "$name=$found" >> "$GITHUB_OUTPUT"
+            [[ "$found" == true ]] || echo "::notice::package.json has no \"$name\" script, step skipped"
+          done
+
+      - name: Typecheck
+        if: ${{ !cancelled() && steps.scripts.outputs.typecheck == 'true' }}
+        run: pnpm run typecheck
+
+      - name: Lint
+        if: ${{ !cancelled() && steps.scripts.outputs.lint == 'true' }}
+        run: pnpm run lint
+
+      - name: Test
+        if: ${{ !cancelled() && steps.scripts.outputs.test == 'true' }}
+        run: pnpm run test
